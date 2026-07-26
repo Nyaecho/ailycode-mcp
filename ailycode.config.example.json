@@ -1,0 +1,106 @@
+{
+  // ailyCode MCP 配置文件示例
+  //
+  // 用法：复制为 ailycode.config.json 放在启动目录，或用 AILYCODE_CONFIG=<路径> 指定。
+  // 支持 // 与 /* */ 注释。所有键都可省略，省略即用内置默认值。
+  // 优先级：内置默认值 < 本文件 < 环境变量。
+
+  "server": {
+    "host": "0.0.0.0",
+    "port": 9527,
+    // SSE 心跳间隔（毫秒），防止 nginx / 云网关按空闲超时掐断长连接；0 = 关闭
+    "sseKeepAliveMs": 25000,
+    "maxBodyBytes": 16777216
+  },
+
+  "auth": {
+    // pin    — 默认。客户端须调 auth 工具验证 PIN
+    // header — 信任上游：只要请求带了身份字段即放行，不需要 PIN
+    //          （适用于网关/平台已完成鉴权的部署，本服务不可直接暴露公网）
+    // none   — 完全关闭鉴权，任何请求都能执行本地命令，仅限本机开发
+    "mode": "pin",
+
+    // 固定 PIN；null = 每次启动随机生成 32 字符并打印到控制台。长度需 ≥8
+    "pin": null,
+
+    // 承载用户标识的请求头名（大小写不敏感）。
+    // aily 平台用 x-aily-user；换成自建网关时改成网关注入的头即可，如 "x-forwarded-user"
+    "userHeader": "x-aily-user",
+
+    // 可选的邮箱头，仅用于日志展示；不需要可设为 null
+    "emailHeader": "x-aily-email",
+
+    // 无法自定义请求头的平台，可改用 query 参数传身份，如设为 "user" 后
+    // 用 /sse?user=alice 建连；null = 不启用
+    "userQueryParam": null,
+
+    // false = 单用户，新认证顶替旧用户（v2.x 行为）
+    // true  = 允许多用户同时在线，适合团队共用一个服务实例
+    "multiUser": false,
+    "maxUsers": 8
+  },
+
+  "log": {
+    "level": "info",        // error | warn | info | debug | trace
+    "format": "pretty",     // pretty（人读）| json（结构化，供 Loki/ELK 采集）
+    "file": null,           // 例如 "logs/ailycode.log"；同时仍会写 stderr
+    "color": true,          // 非 TTY 或设置了 NO_COLOR 时自动关闭
+    "maxFieldLength": 300
+  },
+
+  "concurrency": {
+    // 同时执行的工具数上限，超出排队
+    "maxConcurrentTools": 8,
+    // local_bash 子进程数上限（是上一项的子集，防止命令风暴打满机器）
+    "maxConcurrentBash": 4,
+    // 排队等待槽位的超时；超时返回「服务繁忙」而不是无限挂起。0 = 无限等
+    "queueTimeoutMs": 30000
+  },
+
+  "security": {
+    // 调用方传入绝对路径时的处置。工作目录内的操作应使用相对路径，
+    // 绝对路径视为需要人工过目的异常用法。
+    //   confirm — 在服务端终端弹出确认，操作者放行后才执行（默认）
+    //   allow   — 直接放行（v2.3.0 及更早的行为）
+    //   deny    — 直接拒绝，不打扰操作者
+    "absolutePath": "confirm",
+
+    // 命中敏感文件模式（.env / *.pem / *.key / id_rsa / *secret* / *token* 等）时的处置。
+    // 作用于会读写文件内容的工具：file_read / file_write / file_edit / diff / apply_patch
+    "sensitiveFile": "confirm",
+
+    // 没有 TTY 时（systemd / nohup / pm2 / Docker 无 -it）无法交互确认，此时的兜底。
+    // 默认 deny：宁可让调用方收到明确拒绝，也不静默放行。
+    // 若确实要在无人值守环境运行，把上面两项直接设成 allow 或 deny，语义更清楚。
+    "nonInteractive": "deny",
+
+    // 终端确认的等待上限，超时按拒绝处理，避免远端调用被无人值守的终端无限挂起
+    "confirmTimeoutMs": 60000,
+
+    // local_search_files 跳过敏感文件。搜索会带出命中行原文，逐个弹确认既不现实
+    // 又会把审查变成噪音；直接排除并在结果里如实报告跳过数量
+    "searchSkipSensitive": true
+  },
+
+  "tools": {
+    // 安全边界目录，所有路径操作不得越出（这是硬墙，不可通过确认绕过）；
+    // null = 服务启动时的 cwd
+    "pwd": null,
+
+    "bashTimeoutMs": 30000,
+    "bashMaxTimeoutMs": 120000,
+    "bashMaxOutput": 262144,
+
+    "fileMaxSize": 10485760,
+
+    // local_list_dir 递归时的条目上限，达到即截断并标记 truncated
+    "listMaxEntries": 20000,
+
+    "searchMaxFiles": 50000,
+    "searchMaxDepth": 20,
+    // 搜索时并发读取的文件数
+    "searchConcurrency": 8,
+    // 搜索时间预算；超出返回已有结果并标记 timedOut。0 = 不限时
+    "searchTimeoutMs": 20000
+  }
+}
