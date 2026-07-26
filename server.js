@@ -24,6 +24,7 @@ const { TOOL_NAMES, isValidToolName, executeTool, concurrencyStats } = require('
 const { PWD } = require('./lib/security/pwd');
 const guard = require('./lib/security/guard');
 const { gate } = require('./lib/security/consent');
+const { stats: todoStats } = require('./lib/tools/todo');
 const {
   handleSseConnect,
   handleSseMessage,
@@ -48,7 +49,9 @@ const MCP_TOOLS = [
   },
   {
     name: 'local_bash',
-    description: '在本地执行 shell 命令，支持 Windows (cmd/powershell) 和 Unix (bash/sh)。返回 stdout、stderr 和退出码。',
+    description: '在本地执行 shell 命令，支持 Windows (cmd/powershell) 和 Unix (bash/sh)。返回 stdout、stderr 和退出码。'
+      + '找文件请用 local_glob、搜内容请用 local_search_files，它们有并发与超时保护，比在这里跑 find/grep 更可靠也更省 token。'
+      + '命令具破坏性或有副作用（删除、覆盖、改动服务状态、对外发请求）而你又不完全确定时，先用 local_ask_user 问操作者。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -74,7 +77,8 @@ const MCP_TOOLS = [
   },
   {
     name: 'local_file_write',
-    description: '写入或覆盖本地文件',
+    description: '写入或覆盖本地文件。会覆盖已有内容且不可撤销——'
+      + '若不确定该不该覆盖、或不确定该写哪个文件，先用 local_ask_user 问操作者。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -160,17 +164,153 @@ const MCP_TOOLS = [
   },
   {
     name: 'local_apply_patch',
-    description: '应用 unified diff 格式的 patch 到文件',
+    description: '应用 patch，支持两种格式（按内容自动识别）。'
+      + '① 结构化多文件格式：以 "*** Begin Patch" 开头，可在一次调用里新增/修改/删除/重命名多个文件，'
+      + '要改多个文件时优先用它——多文件采用两阶段提交，任一操作失败则整体不落盘，不会留下改了一半的工作区。'
+      + '② 传统 unified diff：需同时传 path，只作用于单个文件。',
     inputSchema: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '目标文件路径（相对工作目录）' },
-        patch: { type: 'string', description: 'unified diff 格式的 patch 内容' }
+        patch: {
+          type: 'string',
+          description: 'patch 内容。多文件格式示例：\n'
+            + '*** Begin Patch\n*** Add File: src/new.ts\n+第一行内容\n'
+            + '*** Update File: src/old.ts\n*** Move to: src/renamed.ts\n@@ 用于定位的上下文串\n 保留行\n-删除行\n+新增行\n'
+            + '*** Delete File: src/gone.ts\n*** End Patch\n'
+            + '注意 @@ 行只给定位上下文、不带行号；若同一段内容在文件中出现多次，需补充上下文行使其唯一。'
+        },
+        path: { type: 'string', description: '目标文件路径（相对工作目录）。仅 unified diff 格式需要；多文件格式忽略此参数' }
       },
-      required: ['path', 'patch']
+      required: ['patch']
+    }
+  },
+  {
+    name: 'local_glob',
+    description: '按 glob 模式查找文件，按修改时间倒序返回（最近改动的排在前面）。'
+      + '只看路径不读内容，找文件时比 local_search_files 快得多——'
+      + '「有哪些 xx 文件」用本工具，「哪些文件里包含 xx」才用 local_search_files。'
+      + '支持 ** 跨目录、{a,b} 多选、[abc] 字符类。默认跳过 node_modules/.git/dist 等目录，'
+      + '但模式里显式写了这些目录名时不跳过。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'glob 模式，如 "**/*.ts"、"src/**/*.{js,jsx}"、"*.md"' },
+        path: { type: 'string', description: '搜索起点目录（相对工作目录），默认当前工作目录' },
+        limit: { type: 'number', description: '最多返回多少条，默认 200' }
+      },
+      required: ['pattern']
+    }
+  },
+  {
+    name: 'local_webfetch',
+    description: '从服务端机器发起 HTTP(S) 请求抓取网页或接口内容。'
+      + '关键价值在于「从本机发起」：能访问 localhost 上的开发服务、内网文档站、只对办公网开放的接口——这些你自己够不着。'
+      + '正因如此，每个站点首次访问需服务端操作者在终端确认。'
+      + '若只是查公开资料，用你自身的联网能力更快，不必绕道本工具。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '完整 URL，仅支持 http / https' },
+        format: {
+          type: 'string',
+          enum: ['text', 'markdown', 'html'],
+          description: 'text（默认，纯文本）/ markdown（保留标题、列表、链接、代码块）/ html（原始响应体）。非 HTML 响应原样返回'
+        },
+        timeout: { type: 'number', description: '超时毫秒数，默认 15000，上限 60000' }
+      },
+      required: ['url']
+    }
+  },
+  {
+    name: 'local_todo_write',
+    description: '写入/覆盖当前会话的任务清单。多步任务建议先列清单再逐项推进：'
+      + '你的上下文可能被压缩，早期定下的计划会丢失，而清单存在服务端，读回来永远完整。'
+      + '每次调用传入完整清单（不是增量），同一时刻建议只让一项处于 in_progress。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        todos: {
+          type: 'array',
+          description: '完整的任务清单',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '任务标识，省略则按序号自动生成' },
+              content: { type: 'string', description: '任务描述' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'completed'], description: '状态，默认 pending' },
+              priority: { type: 'string', enum: ['high', 'medium', 'low'], description: '优先级（可选）' }
+            },
+            required: ['content']
+          }
+        }
+      },
+      required: ['todos']
+    }
+  },
+  {
+    name: 'local_todo_read',
+    description: '读回当前会话的任务清单。长任务中途、或不确定进行到哪一步时调用它对齐进度。',
+    inputSchema: { type: 'object', properties: {} }
+  },
+  {
+    name: 'local_ask_user',
+    description: '向服务端终端前的操作者提问并等待回答。'
+      + '【遇到判断不了的事，优先用本工具问，不要凭猜测继续。】'
+      + '终端前的人掌握你无从知晓的信息：哪个配置文件是生效的、这台机器能不能重启服务、'
+      + '该用哪个环境、这个文件能不能覆盖、两个同名目录该改哪个。'
+      + '典型场景：命令或改动有破坏性且不可逆；存在多个都说得通的做法且代价不同；'
+      + '任务描述有歧义；发现现场与预期不符（文件已存在/内容与预期不同）。'
+      + '给出 options 时终端会显示编号供快速选择，比让人手打字更好。'
+      + '若返回 answered:false（无终端、超时或操作者不作答），不要重试，'
+      + '改为在对话中直接问用户，或按最佳判断继续并明确说明你所做的假设。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: '要问的问题，尽量具体，让人能一句话答上来' },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '候选答案（最多 10 个）。终端显示为编号列表，操作者输入编号即可；也可自由作答'
+        },
+        context: { type: 'string', description: '背景说明：为什么问这个、你观察到了什么。帮助操作者快速判断' },
+        timeout: { type: 'number', description: '等待作答的毫秒数，默认 120000，上限 600000' }
+      },
+      required: ['question']
     }
   }
 ];
+
+/**
+ * 连接建立时注入给 agent 的全局说明。
+ * 工具描述只在 agent 考虑某个具体工具时才起作用，而这里的内容会进入它的系统上下文，
+ * 是把「用相对路径」「拿不准就问」变成默认习惯最有效的位置。
+ */
+const SERVER_INSTRUCTIONS = `本服务把服务端机器上的开发工具暴露给你，工具均以 local_ 前缀命名。
+
+工作方式约定：
+
+1. 路径一律使用相对工作目录的相对路径。传绝对路径会触发服务端终端确认，
+   拖慢流程且可能被拒；越出工作目录则一律拒绝，无法通过确认放行。
+
+2. 拿不准就用 local_ask_user 问，不要猜。终端前的操作者掌握你无从知晓的现场信息
+   （哪个配置在生效、能否重启服务、该改哪个同名文件、某个改动是否可接受）。
+   以下情形应当先问再动手：
+     · 操作具破坏性或不可逆（覆盖已有文件、删除、改动生产配置、执行有副作用的命令）
+     · 有多种都说得通的做法，且选错代价不小
+     · 任务描述有歧义，或现场与描述不符
+   问的时候尽量给 options，让人点选比打字快。
+
+3. 找文件用 local_glob（只看路径，快），找内容用 local_search_files（读内容做正则）。
+   别拿 local_bash 跑 find/grep——专用工具有并发与超时保护，也更省 token。
+
+4. 多步任务先用 local_todo_write 列清单再逐项推进。你的上下文可能被压缩，
+   清单存在服务端，local_todo_read 读回来永远是完整的。
+
+5. 改多个文件时用 local_apply_patch 的 "*** Begin Patch" 多文件格式，
+   它是两阶段提交——任一操作失败则整体不落盘，不会留下改了一半的工作区。
+
+6. 敏感文件（.env、密钥、凭据）的读写需要终端确认；local_search_files 会直接跳过它们。
+   这是刻意设计，不要试图用 local_bash 绕开。`;
 
 // ── MCP: JSON-RPC 方法路由 ─────────────────────────────────────
 
@@ -188,7 +328,8 @@ async function handleMcpMethod(method, params, identity, reqLog) {
       return {
         protocolVersion: '2024-11-05',
         serverInfo: { name: 'ailycode-mcp', version: config.VERSION },
-        capabilities: { tools: {} }
+        capabilities: { tools: {} },
+        instructions: SERVER_INSTRUCTIONS,
       };
 
     case 'tools/list':
@@ -363,7 +504,9 @@ function printBanner(pin) {
   out.push(`  鉴权模式:    ${describeAuthMode(mode)}`);
   out.push(sep);
   out.push(`  边界审查:    绝对路径 ${describePolicy(config.security.absolutePath)}` +
-           ` / 敏感文件 ${describePolicy(config.security.sensitiveFile)}`);
+           ` / 敏感文件 ${describePolicy(config.security.sensitiveFile)}` +
+           ` / 网络访问 ${describePolicy(config.security.webfetch)}`);
+  out.push(`  Agent 提问:  ${gate.isInteractive() ? '本终端应答（local_ask_user）' : '不可用（无 TTY）'}`);
   if (gate.isInteractive()) {
     out.push(`  确认方式:    本终端交互（${Math.round(config.security.confirmTimeoutMs / 1000)}s 未响应按拒绝处理）`);
   } else {
@@ -474,6 +617,7 @@ function startServer() {
           security: guard.summary(),
           transports: { sse: { sessions: getSessionCount() } },
           concurrency: concurrencyStats(),
+          todos: todoStats(),
           memory: {
             rssMb: Math.round(process.memoryUsage().rss / 1048576),
             heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1048576),

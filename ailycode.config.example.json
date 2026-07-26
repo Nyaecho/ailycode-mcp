@@ -74,8 +74,18 @@
     // 若确实要在无人值守环境运行，把上面两项直接设成 allow 或 deny，语义更清楚。
     "nonInteractive": "deny",
 
+    // local_webfetch 访问网络时的处置。本服务在你的机器上，能打到 localhost 与内网，
+    // 因此按 origin（协议+主机+端口）逐个确认；同站换路径不重复打扰，
+    // 但重定向跳到新 origin 会再确认一次——否则一次批准会被跳转带去别处
+    "webfetch": "confirm",
+
     // 终端确认的等待上限，超时按拒绝处理，避免远端调用被无人值守的终端无限挂起
     "confirmTimeoutMs": 60000,
+
+    // local_ask_user 等待操作者作答的默认时长。人思考需要时间，比确认宽松；
+    // 下限 5s、上限由 questionMaxTimeoutMs 限制
+    "questionTimeoutMs": 120000,
+    "questionMaxTimeoutMs": 600000,
 
     // local_search_files 跳过敏感文件。搜索会带出命中行原文，逐个弹确认既不现实
     // 又会把审查变成噪音；直接排除并在结果里如实报告跳过数量
@@ -101,6 +111,14 @@
     // 搜索时并发读取的文件数
     "searchConcurrency": 8,
     // 搜索时间预算；超出返回已有结果并标记 timedOut。0 = 不限时
-    "searchTimeoutMs": 20000
+    "searchTimeoutMs": 20000,
+
+    // local_glob 默认返回条数上限（按修改时间倒序，最近改动的优先）
+    "globMaxResults": 200,
+
+    // local_webfetch
+    "webfetchTimeoutMs": 15000,
+    "webfetchMaxTimeoutMs": 60000,
+    "webfetchMaxBytes": 2097152
   }
 }

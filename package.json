@@ -1,7 +1,7 @@
 {
   "name": "ailycode-mcp",
-  "version": "2.4.0",
-  "description": "ailyCode MCP — 本地工具服务（MCP SSE over HTTP），支持配置文件、可插拔鉴权、终端确认与并发控制",
+  "version": "2.5.0",
+  "description": "ailyCode MCP — 本地工具服务（MCP SSE over HTTP），15 个开发工具、可插拔鉴权、终端确认与并发控制",
   "main": "server.js",
   "bin": {
     "ailycode-mcp": "./server.js"

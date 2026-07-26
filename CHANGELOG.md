@@ -1,5 +1,89 @@
 # Changelog
 
+## [2.5.0] - 2026-07-26
+
+对齐 OpenCode 提供给 agent 的工具能力。工具数 10 → 15。
+
+### Added — 新增 5 个工具
+
+- **`local_glob`** — 按 glob 模式查找文件，按修改时间倒序返回。
+  只看路径不读内容，找文件时比 `local_search_files` 快一个量级。
+  新增 `lib/util/glob.js` 作为共享匹配引擎，支持 `**` 跨目录、`{a,b}` 多选、
+  `[abc]` / `[!abc]` 字符类、`?` 单字符。默认跳过 node_modules 等目录，
+  但模式里显式写了该目录名时不跳过（用户明确要找那里的东西）。
+- **`local_webfetch`** — 从服务端机器发起 HTTP(S) 抓取，支持 text / markdown / html 三种输出。
+  价值在于「从本机发起」：能访问 localhost 开发服务、内网文档站、只对办公网开放的接口。
+  新增 `lib/util/html.js` 做零依赖的 HTML → 文本/Markdown 转换（保留标题、列表、链接、代码块）。
+- **`local_todo_write` / `local_todo_read`** — 会话级任务清单，按调用方身份隔离。
+  agent 的上下文会被压缩，早期计划容易丢失；清单存服务端，读回来永远完整。
+- **`local_ask_user`** — 向服务端终端前的操作者提问并等待回答，支持候选项编号快选。
+  无 TTY / 超时 / 操作者不作答时返回 `answered:false` 而非报错——
+  抛错会让 agent 误判为工具故障，返回结构化结果才能引导它退回到在对话里问用户。
+
+### Added — 引导 agent 主动提问
+
+- MCP `initialize` 响应新增 `instructions` 字段，在连接建立时把工作约定注入 agent 的系统上下文：
+  路径用相对写法、拿不准先问、找文件用 glob 找内容用 search、多步任务先列清单、
+  多文件改动用结构化 patch。工具描述只在 agent 考虑某个具体工具时才起作用，
+  而这里的内容始终在场，是把这些变成默认习惯最有效的位置。
+- `local_file_write` / `local_bash` 的描述补上「破坏性操作不确定时先问」的指引。
+
+### Changed
+
+- **`local_apply_patch` 支持多文件结构化格式**（与 OpenCode / OpenAI apply_patch 互通），
+  按内容自动识别，传统 unified diff 保持兼容：
+  ```
+  *** Begin Patch
+  *** Add File: src/new.ts
+  +内容
+  *** Update File: src/old.ts
+  *** Move to: src/renamed.ts
+  @@ 定位上下文
+  -旧行
+  +新行
+  *** Delete File: src/gone.ts
+  *** End Patch
+  ```
+  - 一次调用可新增 / 修改 / 删除 / 重命名多个文件
+  - **两阶段提交**：先在内存中算完并校验全部操作，都通过才落盘。
+    中途失败会留下改了一半的工作区，比完全不改更糟
+  - `@@` 行只给定位上下文而无行号，因此按内容搜索定位；同一段内容多处匹配时
+    报错要求补充上下文，而不是赌第一处
+  - 解析器抽到 `lib/tools/patch-format.js`，与 guard 共用
+- **patch 内嵌的目标路径同样纳入边界审查**。路径写在参数里的工具好审，
+  但多文件 patch 的目标藏在正文里——不抽出来审，一份 patch 就能绕过整套审查去改 `.env`。
+  guard 新增 `DERIVED_PATHS` 机制处理这类「路径来自内容」的工具。
+- `local_search_files` 的 `include` 改用共享 glob 引擎，从「只能匹配文件名」
+  升级为支持 `**` 与路径匹配（模式含 `/` 时按相对路径匹配，否则按文件名，与 ripgrep 一致）
+- 终端 I/O 与串行队列抽到 `lib/terminal.js`。确认提示与 agent 提问共用同一个物理终端，
+  必须共用同一条队列——各自持有 readline 会导致提示互相穿插，
+  操作者既看不清在问什么，也可能把答案回给错误的提问。
+- `registry` 新增 `UNGATED` 工具集：`local_ask_user` / `local_todo_*` 不占用并发槽位。
+  提问可能等待数分钟却不消耗机器资源，让它抢槽位的话几个待答提问就能占满并发额度。
+- 工具函数签名统一为 `fn(args, context)`，`context.userId` 用于确认提示与 todo 隔离
+
+### Fixed
+
+- **敏感文件模式漏掉 `prod.env` / `config.env` 这类命名**。原模式 `(^|\/)\.env(\..*)?$`
+  只认以 `.env` 开头的文件，而「前缀 + .env」同样是常见约定。改为 `(^|\.)env(\..*)?$`，
+  「env 位于开头或紧跟一个点」的限定可避免误伤 `environment.js` / `prevent.ts`
+  （已补 15 个正反例的回归）
+- **`local_webfetch` 同源重定向被重复要求确认**。本意是「跨 origin 才重新确认」，
+  实现却是每一跳都问，同站内一次 30x 就会多打扰操作者一次
+
+### 未实现的 OpenCode 能力及原因
+
+| 能力 | 原因 |
+|------|------|
+| `task` | 委派子 agent 需要 LLM 运行时，本服务只是本机工具桥接，agent 运行时在 aily 侧 |
+| `websearch` | 依赖 Exa API key；且云端 agent 自身即可联网，本机代劳无增益 |
+| `lsp` | 需额外安装并配置语言服务器，收益取决于部署环境，本轮按需求方决定跳过 |
+| `doom_loop` | 是循环保护开关而非工具 |
+| `skill` | OpenCode 特有的 SKILL.md 约定，对 aily 场景无对应物 |
+| `external_directory` | 已由 PWD 边界 + 终端确认等价覆盖 |
+
+---
+
 ## [2.4.0] - 2026-07-26
 
 ### Added — 执行边界审查与终端确认
