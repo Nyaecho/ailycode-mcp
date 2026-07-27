@@ -377,6 +377,8 @@ async function handleMcpMethod(method, params, identity, reqLog) {
           durationMs: Date.now() - startTime,
           err: e,
         });
+        if (config.compatibility.errorMode === 'throw') throw e;
+        if (config.compatibility.errorMode === 'message') return { content: [{ type: 'text', text: `错误: ${e.message}` }] };
         return jsonContent({ error: e.message }, true);
       }
     }
@@ -403,12 +405,11 @@ function handleAuthTool(toolArgs, userId, reqLog) {
     const source = config.auth.userQueryParam
       ? `请求头 ${config.auth.userHeader} 或 query 参数 ${config.auth.userQueryParam}`
       : `请求头 ${config.auth.userHeader}`;
+    const missMsg = `缺少用户标识，无法认证。请确保请求时携带了 ${source}。`;
     reqLog.warn('auth_fail', { reason: 'missing_identity' });
-    return jsonContent({
-      ok: false,
-      mode,
-      error: `缺少用户标识，无法认证。请确保请求时携带了 ${source}。`,
-    }, true);
+    if (config.compatibility.errorMode === 'throw') throw new Error(missMsg);
+    if (config.compatibility.errorMode === 'message') return { content: [{ type: 'text', text: `错误: ${missMsg}` }] };
+    return jsonContent({ ok: false, mode, error: missMsg }, true);
   }
 
   if (mode === 'header') {
@@ -425,6 +426,8 @@ function handleAuthTool(toolArgs, userId, reqLog) {
   const result = auth.attemptAuth(toolArgs.pin, userId);
   if (!result.ok) {
     reqLog.warn('auth_fail', { userId, reason: result.error });
+    if (config.compatibility.errorMode === 'throw') throw new Error(result.error);
+    if (config.compatibility.errorMode === 'message') return { content: [{ type: 'text', text: `错误: ${result.error}` }] };
     return jsonContent({ ok: false, mode, error: result.error }, true);
   }
 
@@ -462,6 +465,9 @@ function authRequiredResult(userId) {
     action = '请先调用 auth 工具，传入 {"pin":"<PIN>"} 完成认证';
   }
 
+  const authMsg = `认证失败：当前用户未通过认证。${hint}${action ? ` ${action}` : ''}`;
+  if (config.compatibility.errorMode === 'throw') throw new Error(authMsg);
+  if (config.compatibility.errorMode === 'message') return { content: [{ type: 'text', text: `错误: ${authMsg}` }] };
   return jsonContent({
     error: '认证失败：当前用户未通过认证',
     code: 'AUTH_REQUIRED',

@@ -90,6 +90,14 @@
     "searchSkipSensitive": true
   },
 
+  "compatibility": {
+    // 错误信息传递模式，影响 agent 能否看到报错原因
+    //   result   —（默认）isError: true 标注，平台可能丢弃详情，agent 只能看到"工具出错"
+    //   throw    — 走 JSON-RPC error 字段，平台透传错误原因给 agent
+    //   message  — 包装为正常成功结果，错误原因直接作为文本内容返回，agent 可读
+    "errorMode": "result"
+  },
+
   "tools": {
     // 安全边界目录，所有路径操作不得越出（这是硬墙，不可通过确认绕过）；
     // null = 服务启动时的 cwd

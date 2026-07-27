@@ -11,6 +11,11 @@ Streamable HTTP 迁移：移除 SSE 长连接，改用 `POST /mcp` 单端点。
   - 4 协议版本协商支持：`2024-11-05` / `2025-03-26` / `2025-11-25` / `2026-07-28`
   - Header/Body 版本一致性检查 + `MCP-Method` 一致性检查
 - **Debug capture 模式**（`AILYCODE_DEBUG=true`）：启动独立 `capture.py` 进程记录所有 MCP 请求/响应的完整内容
+- **compatibility 配置节**（`lib/config.js`）：新增 `compatibility.errorMode` 配置，控制错误信息如何返回给 agent。
+  - `result`（默认）— 按 MCP 规范以 `isError: true` 返回，平台可能丢弃详情
+  - `throw` — 走 JSON-RPC `error` 字段，平台透传 `error.message`
+  - `message` — 包装为正常成功结果，错误原因直接以纯文本 `错误: xxx` 返回，不含 `isError`
+  - 支持环境变量 `AILYCODE_ERROR_MODE`
 
 ### Changed
 - **路由重构**：`GET /sse` + `POST /message?sessionId=` → `POST /mcp`（及 `POST /`）；`GET /mcp` → 405；删除 SSE 服务端 session 模型，身份改为每次请求实时提取
