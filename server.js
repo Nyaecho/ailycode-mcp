@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 'use strict';
 /**
  * ailyCode MCP Server — HTTP (MCP SSE)
