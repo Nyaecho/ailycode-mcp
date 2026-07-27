@@ -1,6 +1,6 @@
-# ailyCode MCP v2.5.0 — MCP SSE（HTTP）
+# ailyCode MCP v2.5.0 — MCP Streamable HTTP
 
-本地 MCP（Model Context Protocol）服务，提供 15 个本地开发工具 + 1 个认证工具，通过 aily 平台或任意支持 MCP SSE 的客户端远程连接。工具能力对齐 [OpenCode](https://opencode.ai/docs/tools/)。
+本地 MCP（Model Context Protocol）服务，提供 15 个本地开发工具 + 1 个认证工具，通过 aily 平台或任意支持 MCP Streamable HTTP 的客户端远程连接。工具能力对齐 [OpenCode](https://opencode.ai/docs/tools/)。
 
 ## 核心变更（v2.4.0 → v2.5.0）
 
@@ -23,7 +23,7 @@ npm install
 node server.js          # 控制台输出 PIN 与工具列表
 ```
 
-在 aily 对话框「连接服务」中添加 `http://<host>:9527/sse`，然后在对话中调用 `auth` 工具传入 PIN。
+在 aily 对话框「连接服务」中添加 `http://<host>:9527/mcp`，然后在对话中调用 `auth` 工具传入 PIN。
 
 ## 配置
 
@@ -53,12 +53,12 @@ node server.js          # 控制台输出 PIN 与工具列表
   "auth": {
     "mode": "pin",
     "userHeader": "x-forwarded-user",   // 换成自己网关注入的头
-    "userQueryParam": "user"            // 无法设请求头时改用 /sse?user=alice
+    "userQueryParam": "user"            // 无法设请求头时改用 /mcp?user=alice
   }
 }
 ```
 
-身份在建立 SSE 连接（`GET /sse`）时从请求头读取并绑定到 session，之后每次调用都从 session 取——**POST body 里的任何身份字段都不被采信**，无法伪造。
+身份每次从当前请求的请求头中实时提取——**POST body 里的任何身份字段都不被采信**，无法伪造。Streamable HTTP 无服务端 session，每次请求独立读取身份。
 
 `auth.multiUser=true` 时允许最多 `maxUsers` 个用户同时在线，超出按最久未活跃淘汰；默认 `false` 保持单用户（新认证顶替旧用户）。
 
@@ -260,28 +260,29 @@ node server.js          # 控制台输出 PIN 与工具列表
 
 | 端点 | 说明 |
 |------|------|
-| `GET /sse` | 建立 SSE 长连接（此时读取身份字段），带心跳保活 |
-| `POST /message?sessionId=xxx` | 提交 JSON-RPC 请求，同一 session 上的多个请求可并发 |
-| `GET /health` | 健康检查：认证摘要、会话数、并发水位、内存占用 |
+| `POST /mcp` （或 `POST /`） | 接收 JSON-RPC 请求，返回 JSON 或 SSE 流。流式响应（`Accept: text/event-stream`）启用 Server-Sent Events |
+| `OPTIONS /` | CORS 预检 |
+| `GET /health` | 健康检查：认证摘要、并发水位、内存占用 |
 | `GET /` | 服务信息 |
 
 ## MCP 协议
 
-- 协议版本：`2024-11-05`
-- 传输：SSE（`GET /sse` 长连接 + `POST /message` 提交）
+- 协议版本：`2026-07-28`（向下兼容 `2024-11-05` / `2025-03-26` / `2025-11-25`）
+- 传输：Streamable HTTP（`POST /mcp` 单端点）
+- 协议会话无状态，每次请求携带 `MCP-Protocol-Version` 头声明版本
 
 ## 文件结构
 
 ```
 ailycode-mcp/
-├── server.js                     ← SSE 入口 + MCP 工具 schema + JSON-RPC 路由
+├── server.js                     ← Streamable HTTP 入口 + MCP 工具 schema + JSON-RPC 路由
 ├── ailycode.config.example.json  ← 配置示例（复制为 ailycode.config.json 使用）
 └── lib/
     ├── config.js         ← 三层配置合并 + 校验
     ├── logger.js         ← 结构化分级日志
     ├── auth.js           ← 三模式鉴权 + 多用户
     ├── terminal.js       ← 终端交互代理（单 readline / 单串行队列）
-    ├── sse/transport.js  ← MCP SSE transport
+    ├── streamable-http/transport.js  ← MCP Streamable HTTP transport
     ├── security/
     │   ├── pwd.js        ← PWD 边界（硬墙，跨平台大小写安全）
     │   ├── sensitive.js  ← 敏感文件模式匹配

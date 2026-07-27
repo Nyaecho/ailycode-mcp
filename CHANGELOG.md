@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.6.0] - 2026-07-27
+
+Streamable HTTP 迁移：移除 SSE 长连接，改用 `POST /mcp` 单端点。
+
+### Added
+- **Streamable HTTP transport**（`lib/streamable-http/transport.js`）：MCP Streamable HTTP 2026-07-28 完整实现。
+  - `POST /mcp`（及 `POST /`）单端点接收 JSON-RPC
+  - 双模式响应：默认 JSON 直返，`Accept: text/event-stream` 时走 SSE 流
+  - 4 协议版本协商支持：`2024-11-05` / `2025-03-26` / `2025-11-25` / `2026-07-28`
+  - Header/Body 版本一致性检查 + `MCP-Method` 一致性检查
+- **Debug capture 模式**（`AILYCODE_DEBUG=true`）：启动独立 `capture.py` 进程记录所有 MCP 请求/响应的完整内容
+
+### Changed
+- **路由重构**：`GET /sse` + `POST /message?sessionId=` → `POST /mcp`（及 `POST /`）；`GET /mcp` → 405；删除 SSE 服务端 session 模型，身份改为每次请求实时提取
+- **协议版本协商**：`initialize` 返回客户端请求的版本（支持则回，否则 fallback `2024-11-05`），不再硬编码
+- **CORS 补全**：OPTIONS + transport 双端补充 `MCP-Protocol-Version`、`MCP-Method`、`MCP-Name`、`Mcp-Session-Id` 头声明；`Allow-Methods` 补 `DELETE`
+- **tools/call 错误处理**：工具报错从 `throw e`（HTTP 500 裸抛）改为结构化 `isError: true` 响应
+
+### Removed
+- **`lib/sse/transport.js`**（252 行）— 旧 SSE 长连接、session 管理、心跳保活全部删除
+- **`lib/sse/` 目录**
+- **`sseKeepAliveMs` 配置项** — 从 DEFAULTS、校验规则、环境变量、示例配置中全面移除
+
+### Fixed
+- **origin 检查拦截外域客户端**：`checkOrigin()` 白名单逻辑导致 `Origin: https://aily.app` 等合法来源被 403 拒绝，客户端报 Connection failed。删除了整个检查函数，`Access-Control-Allow-Origin: *` 已覆盖 CORS 需求
+
+### Docs
+- README 全面同步：标题、端点、协议版本、身份绑定、文件结构全部更新为 Streamable HTTP
+
+### 文件结构变化
+```
+lib/
+├── sse/                          ← 已删除
+│   └── transport.js
+├── streamable-http/              ← 新增
+│   └── transport.js
+├── util/
+│   ├── identity.js               ← 从 sse/transport.js 提取
+│   └── read-body.js              ← 从 sse/transport.js 提取
+└── capture.py                    ← 新增 debug 捕获
+```
+
 ## [2.5.0] - 2026-07-26
 
 对齐 OpenCode 提供给 agent 的工具能力。工具数 10 → 15。

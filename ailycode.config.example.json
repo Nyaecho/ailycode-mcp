@@ -8,8 +8,6 @@
   "server": {
     "host": "0.0.0.0",
     "port": 9527,
-    // SSE 心跳间隔（毫秒），防止 nginx / 云网关按空闲超时掐断长连接；0 = 关闭
-    "sseKeepAliveMs": 25000,
     "maxBodyBytes": 16777216
   },
 
@@ -31,7 +29,7 @@
     "emailHeader": "x-aily-email",
 
     // 无法自定义请求头的平台，可改用 query 参数传身份，如设为 "user" 后
-    // 用 /sse?user=alice 建连；null = 不启用
+    // 用 /mcp?user=alice 请求；null = 不启用
     "userQueryParam": null,
 
     // false = 单用户，新认证顶替旧用户（v2.x 行为）

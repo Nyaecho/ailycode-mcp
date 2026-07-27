@@ -1,22 +1,21 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * ailyCode MCP Server — HTTP (MCP SSE)
+ * ailyCode MCP Server — Streamable HTTP
  *
- * 通过 SSE (Server-Sent Events) 传输，供 aily 平台的「连接服务」接入。
- *   协议：MCP JSON-RPC 2.0 over SSE
- *     - GET  /sse       建立 SSE 长连接，返回 endpoint 事件
- *     - POST /message   接收 JSON-RPC 请求，通过 SSE 推送响应
- *     - GET  /health    健康检查（认证状态 / 会话数 / 并发水位）
- *     - GET  /          服务信息
- *   接入方式：在 aily 对话框「连接服务」中添加 http://<host>:<port>/sse
+ * 协议：MCP JSON-RPC 2.0 Streamable HTTP
+ *     - POST /mcp     接收 JSON-RPC 请求，直返 JSON 或 SSE 流
+ *     - GET  /health  健康检查（认证状态 / 并发水位）
+ *     - GET  /        服务信息
+ *   接入方式：在 aily 对话框「连接服务」中添加 http://<host>:<port>/mcp
  *
  * 鉴权由 config.auth.mode 决定（pin / header / none），身份字段名可在配置文件中自定义。
- * 身份始终取自 SSE session（连接时从请求头读取），不采信 POST body 中的任何身份字段。
+ * 身份取自请求头，不采信 POST body 中的任何身份字段。
  */
 
 const http = require('http');
 const crypto = require('crypto');
+const child_process = require('child_process');
 
 const config = require('./lib/config');
 const log = require('./lib/logger');
@@ -26,12 +25,7 @@ const { PWD } = require('./lib/security/pwd');
 const guard = require('./lib/security/guard');
 const { gate } = require('./lib/security/consent');
 const { stats: todoStats } = require('./lib/tools/todo');
-const {
-  handleSseConnect,
-  handleSseMessage,
-  getSessionCount,
-  closeAllSessions,
-} = require('./lib/sse/transport');
+const { handleStreamableHttp } = require('./lib/streamable-http/transport');
 
 // ── MCP 工具定义（含 auth 工具）────────────────────────────────
 // 注意：这里声明的参数名必须与 lib/tools/ 中实际读取的字段名一致
@@ -324,14 +318,19 @@ const SERVER_INSTRUCTIONS = `本服务把服务端机器上的开发工具暴露
 async function handleMcpMethod(method, params, identity, reqLog) {
   const userId = identity.userId;
 
+  const SUPPORTED_VERSIONS = ['2024-11-05', '2025-03-26', '2025-11-25', '2026-07-28'];
+
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      const clientVer = params?.protocolVersion;
+      const negotiated = SUPPORTED_VERSIONS.includes(clientVer) ? clientVer : '2024-11-05';
       return {
-        protocolVersion: '2024-11-05',
+        protocolVersion: negotiated,
         serverInfo: { name: 'ailycode-mcp', version: config.VERSION },
         capabilities: { tools: {} },
         instructions: SERVER_INSTRUCTIONS,
       };
+    }
 
     case 'tools/list':
       return { tools: MCP_TOOLS };
@@ -378,7 +377,7 @@ async function handleMcpMethod(method, params, identity, reqLog) {
           durationMs: Date.now() - startTime,
           err: e,
         });
-        throw e;
+        return jsonContent({ error: e.message }, true);
       }
     }
 
@@ -408,7 +407,7 @@ function handleAuthTool(toolArgs, userId, reqLog) {
     return jsonContent({
       ok: false,
       mode,
-      error: `缺少用户标识，无法认证。请确保建立 /sse 连接时携带了 ${source}。`,
+      error: `缺少用户标识，无法认证。请确保请求时携带了 ${source}。`,
     }, true);
   }
 
@@ -451,10 +450,10 @@ function authRequiredResult(userId) {
   let action;
   if (mode === 'header') {
     hint = `header 模式下需要请求头 ${config.auth.userHeader} 提供用户标识，当前为空`;
-    action = `请在建立 /sse 连接时携带 ${config.auth.userHeader} 请求头`;
+    action = `请在请求时携带 ${config.auth.userHeader} 请求头`;
   } else if (!userId) {
     hint = `未取到用户标识（请求头 ${config.auth.userHeader}）`;
-    action = `请在建立 /sse 连接时携带 ${config.auth.userHeader} 请求头，再调用 auth 工具`;
+    action = `请在请求时携带 ${config.auth.userHeader} 请求头，再调用 auth 工具`;
   } else if (active.length) {
     hint = `当前已认证 ${active.length} 个用户，其中不含您（可能已被顶替）`;
     action = '请重新调用 auth 工具，传入 {"pin":"<PIN>"} 完成认证';
@@ -494,9 +493,9 @@ function printBanner(pin) {
   const out = [];
 
   out.push('', sep);
-  out.push(`  ailyCode MCP v${config.VERSION}  启动成功（MCP SSE）`);
+  out.push(`  ailyCode MCP v${config.VERSION}  启动成功（Streamable HTTP）`);
   out.push(sep);
-  out.push(`  MCP SSE:     http://${config.server.host}:${config.server.port}/sse`);
+  out.push(`  MCP 端点:    http://${config.server.host}:${config.server.port}/mcp`);
   out.push(`  工作目录:    ${PWD}`);
   out.push(`  配置文件:    ${config.configFile || '（未使用，走默认值 + 环境变量）'}`);
   out.push(`  工具列表:    ${TOOL_NAMES.join(', ')}`);
@@ -520,7 +519,7 @@ function printBanner(pin) {
     out.push(`  鉴权 PIN:    ${pin}`);
     out.push(`  身份字段:    ${config.auth.userHeader}${config.auth.userQueryParam ? ` （或 ?${config.auth.userQueryParam}=）` : ''}`);
     out.push(`  认证方式:    调用 auth 工具，传入 {"pin":"<PIN>"}`);
-    out.push(`  aily 接入:   在对话框「连接服务」中添加 http://<host>:${config.server.port}/sse`);
+    out.push(`  aily 接入:   在对话框「连接服务」中添加 http://<host>:${config.server.port}/mcp`);
     out.push(`  ⚠️  PIN 在服务期间不过期，重启服务可重新生成`);
     out.push(config.auth.multiUser
       ? `  ⚠️  多用户模式：最多 ${config.auth.maxUsers} 个用户同时在线，超出淘汰最久未活跃者`
@@ -551,47 +550,50 @@ function describePolicy(p) {
   return '⚠️ 放行';
 }
 
-// ── HTTP / SSE 服务器 ──────────────────────────────────────────
+// ── HTTP 服务器 ────────────────────────────────────────────────
 
 function startServer() {
+  let captureUrl = null;
+  if (config.debug.enabled) {
+    captureUrl = `http://127.0.0.1:${config.debug.capturePort}`;
+    const cmd = `start "Capture" python "${__dirname}\\capture.py" ${config.debug.capturePort}`;
+    child_process.exec(cmd, { shell: 'cmd.exe', windowsHide: false });
+    log.info('debug_capture_started', { captureUrl });
+  }
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${config.server.host}:${config.server.port}`);
 
     try {
       if (req.method === 'OPTIONS') {
-        const allowHeaders = ['Content-Type', 'Authorization', config.auth.userHeader];
+        const allowHeaders = ['Content-Type', 'Authorization', config.auth.userHeader, 'MCP-Protocol-Version', 'MCP-Method', 'MCP-Name', 'Mcp-Session-Id'];
         if (config.auth.emailHeader) allowHeaders.push(config.auth.emailHeader);
         res.writeHead(204, {
           'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
           'Access-Control-Allow-Headers': allowHeaders.join(', '),
         });
         res.end();
         return;
       }
 
-      if (req.method === 'GET' && url.pathname === '/sse') {
-        handleSseConnect(req, res, url);
-        return;
-      }
-
-      if (req.method === 'POST' && url.pathname === '/message') {
-        await handleSseMessage(req, res, url, async (request, sessionId, identity) => {
+      if (url.pathname === '/mcp') {
+        await handleStreamableHttp(req, res, url, async (request, sessionId, identity) => {
           const { id, method, params } = request;
 
           if (id === undefined || id === null) {
-            log.debug('sse_notification', { sessionId, method: method || 'unknown' });
+            log.debug('mcp_notification', { method: method || 'unknown' });
             return null;
           }
 
           const reqId = crypto.randomBytes(4).toString('hex');
-          const reqLog = log.child({ sessionId, reqId });
+          const reqLog = log.child({ reqId });
           const startTime = Date.now();
-          reqLog.debug('rpc_request', { id, method });
+          reqLog.debug('mcp_request', { id, method });
 
           try {
             const result = await handleMcpMethod(method, params, identity, reqLog);
-            reqLog.debug('rpc_response', {
+            reqLog.debug('mcp_response', {
               id,
               method,
               durationMs: Date.now() - startTime,
@@ -599,10 +601,41 @@ function startServer() {
             });
             return { jsonrpc: '2.0', id, result };
           } catch (e) {
-            reqLog.warn('rpc_error', { id, method, durationMs: Date.now() - startTime, err: e });
+            reqLog.warn('mcp_error', { id, method, durationMs: Date.now() - startTime, err: e });
             return { jsonrpc: '2.0', id, error: { code: -32603, message: e.message } };
           }
-        });
+        }, captureUrl);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/') {
+        await handleStreamableHttp(req, res, url, async (request, sessionId, identity) => {
+          const { id, method, params } = request;
+
+          if (id === undefined || id === null) {
+            log.debug('mcp_notification', { method: method || 'unknown' });
+            return null;
+          }
+
+          const reqId = crypto.randomBytes(4).toString('hex');
+          const reqLog = log.child({ reqId });
+          const startTime = Date.now();
+          reqLog.debug('mcp_request', { id, method });
+
+          try {
+            const result = await handleMcpMethod(method, params, identity, reqLog);
+            reqLog.debug('mcp_response', {
+              id,
+              method,
+              durationMs: Date.now() - startTime,
+              status: result && result.isError ? 'tool_error' : 'ok',
+            });
+            return { jsonrpc: '2.0', id, result };
+          } catch (e) {
+            reqLog.warn('mcp_error', { id, method, durationMs: Date.now() - startTime, err: e });
+            return { jsonrpc: '2.0', id, error: { code: -32603, message: e.message } };
+          }
+        }, captureUrl);
         return;
       }
 
@@ -616,7 +649,6 @@ function startServer() {
           tools: TOOL_NAMES,
           auth: auth.summary(),
           security: guard.summary(),
-          transports: { sse: { sessions: getSessionCount() } },
           concurrency: concurrencyStats(),
           todos: todoStats(),
           memory: {
@@ -631,7 +663,7 @@ function startServer() {
         sendJson(res, 200, {
           name: 'ailyCode MCP',
           version: config.VERSION,
-          transports: { sse: `http://${config.server.host}:${config.server.port}/sse` },
+          meta: { streamableHttp: `http://${config.server.host}:${config.server.port}/mcp` },
           auth: {
             mode: auth.getMode(),
             required: auth.getMode() !== 'none',
@@ -639,7 +671,7 @@ function startServer() {
             userQueryParam: config.auth.userQueryParam,
             method: auth.getMode() === 'pin' ? 'call auth tool with {"pin":"<PIN>"}' : 'n/a',
           },
-          endpoints: { sse: '/sse', message: '/message', health: '/health' },
+          endpoints: { mcp: '/mcp', health: '/health' },
           tools: TOOL_NAMES,
           pwd: PWD,
         });
@@ -663,7 +695,7 @@ function startServer() {
   server.listen(config.server.port, config.server.host, () => {
     log.info('server_started', {
       url: `http://${config.server.host}:${config.server.port}`,
-      sse: '/sse',
+      mcp: '/mcp',
       authMode: auth.getMode(),
     });
   });
@@ -705,7 +737,6 @@ function main() {
     shuttingDown = true;
     log.info('shutdown', { signal: sig });
     gate.close();
-    closeAllSessions();
     server.close(() => {
       log.info('shutdown_complete', {});
       process.exit(0);
