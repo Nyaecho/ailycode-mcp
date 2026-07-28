@@ -1,4 +1,8 @@
 # Changelog
+## [2.6.1] - 2026-07-29
+
+修复[issue#2](https://github.com/Nyaecho/ailycode-mcp/issues/2)
+
 
 ## [2.6.0] - 2026-07-27
 
