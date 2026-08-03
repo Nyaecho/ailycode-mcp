@@ -20,6 +20,7 @@ const child_process = require('child_process');
 const config = require('./lib/config');
 const log = require('./lib/logger');
 const auth = require('./lib/auth');
+const tui = require('./lib/tui');
 const { TOOL_NAMES, isValidToolName, executeTool, concurrencyStats } = require('./lib/tools/registry');
 const { PWD } = require('./lib/security/pwd');
 const guard = require('./lib/security/guard');
@@ -305,7 +306,12 @@ const SERVER_INSTRUCTIONS = `本服务把服务端机器上的开发工具暴露
    它是两阶段提交——任一操作失败则整体不落盘，不会留下改了一半的工作区。
 
 6. 敏感文件（.env、密钥、凭据）的读写需要终端确认；local_search_files 会直接跳过它们。
-   这是刻意设计，不要试图用 local_bash 绕开。`;
+   这是刻意设计，不要试图用 local_bash 绕开。
+
+7. 服务端操作者可能随时通过 TUI 输入框注入提示词。每当工具响应中出现
+   user_say 字段（或独立的【操作者注入提示词】文本块），它就是操作者对
+   你当前动作的实时指示，必须认真阅读并优先遵从——例如"不要删除某文件"、
+   "改用相对路径"、"先别动配置"。执行下一步前先对照响应里有没有 user_say。`;
 
 // ── MCP: JSON-RPC 方法路由 ─────────────────────────────────────
 
@@ -347,12 +353,13 @@ async function handleMcpMethod(method, params, identity, reqLog) {
       const toolArgs = params.arguments || {};
 
       if (toolName === 'auth') {
-        return handleAuthTool(toolArgs, userId, reqLog);
+        return injectUserSay(handleAuthTool(toolArgs, userId, reqLog));
       }
 
       if (!auth.isAuthenticated(userId)) {
         reqLog.warn('tool_blocked', { tool: toolName, userId, reason: 'not_authenticated' });
-        return authRequiredResult(userId);
+        tui.log(`⛔ 未认证调用被拒绝（${userId || '无身份'}）`, 'warn');
+        return injectUserSay(authRequiredResult(userId));
       }
 
       if (!isValidToolName(toolName)) {
@@ -369,7 +376,7 @@ async function handleMcpMethod(method, params, identity, reqLog) {
           result: summarizeResult(toolResult),
         });
         const text = typeof toolResult === 'string' ? toolResult : JSON.stringify(toolResult, null, 2);
-        return { content: [{ type: 'text', text }] };
+        return injectUserSay({ content: [{ type: 'text', text }] });
       } catch (e) {
         reqLog.warn('tool_failed', {
           tool: toolName,
@@ -378,8 +385,10 @@ async function handleMcpMethod(method, params, identity, reqLog) {
           err: e,
         });
         if (config.compatibility.errorMode === 'throw') throw e;
-        if (config.compatibility.errorMode === 'message') return { content: [{ type: 'text', text: `错误: ${e.message}` }] };
-        return jsonContent({ error: e.message }, true);
+        if (config.compatibility.errorMode === 'message') {
+          return injectUserSay({ content: [{ type: 'text', text: `错误: ${e.message}` }] });
+        }
+        return injectUserSay(jsonContent({ error: e.message }, true));
       }
     }
 
@@ -391,6 +400,38 @@ async function handleMcpMethod(method, params, identity, reqLog) {
 function jsonContent(obj, isError) {
   const result = { content: [{ type: 'text', text: JSON.stringify(obj) }] };
   if (isError) result.isError = true;
+  return result;
+}
+
+/**
+ * 向工具响应注入 user_say（操作者在 TUI 输入框预输入的内容）。
+ * 缓冲为空时不插入任何字段，响应与无 TUI 时完全一致。
+ * 原子消费：本次读取后立即清空，避免并发调用重复注入。
+ *
+ * 注入两处，确保 agent 一定能看到：
+ *   1. 工具结果 JSON 内新增 user_say 字段（结构化，可被解析）
+ *   2. 追加一条独立的【操作者注入提示词】文本块（可直接阅读，不依赖解析）
+ */
+function injectUserSay(result) {
+  if (!result) return result;
+  const say = tui.consumeUserSay();
+  if (say === null || say === '') return result;
+
+  if (!Array.isArray(result.content)) result.content = [];
+  const first = result.content[0];
+  if (first && typeof first.text === 'string') {
+    try {
+      const parsed = JSON.parse(first.text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed.user_say = say;
+        first.text = JSON.stringify(parsed, null, 2);
+      }
+    } catch {
+      /* 非 JSON 文本：跳过字段注入，仍追加独立块 */
+    }
+  }
+  result.content.push({ type: 'text', text: `【操作者注入提示词】${say}` });
+  tui.log(`📤 已注入 user_say → ${say}`, 'ok');
   return result;
 }
 
@@ -415,6 +456,7 @@ function handleAuthTool(toolArgs, userId, reqLog) {
   if (mode === 'header') {
     auth.attemptAuth(null, userId);
     reqLog.info('auth_ok', { userId, mode });
+    tui.log(`✅ 用户认证成功（${userId}，header 模式）`, 'ok');
     return jsonContent({
       ok: true,
       mode,
@@ -426,6 +468,7 @@ function handleAuthTool(toolArgs, userId, reqLog) {
   const result = auth.attemptAuth(toolArgs.pin, userId);
   if (!result.ok) {
     reqLog.warn('auth_fail', { userId, reason: result.error });
+    tui.log(`⛔ 认证失败（${userId}）：${result.error}`, 'warn');
     if (config.compatibility.errorMode === 'throw') throw new Error(result.error);
     if (config.compatibility.errorMode === 'message') return { content: [{ type: 'text', text: `错误: ${result.error}` }] };
     return jsonContent({ ok: false, mode, error: result.error }, true);
@@ -433,6 +476,10 @@ function handleAuthTool(toolArgs, userId, reqLog) {
 
   const evicted = result.evictedUsers || [];
   reqLog.info('auth_ok', { userId, mode, evicted: evicted.length ? evicted.join(',') : undefined });
+  tui.log(
+    `✅ 用户认证成功（${userId}${evicted.length ? `，已顶替 ${evicted.join(', ')}` : ''}）`,
+    'ok'
+  );
   return jsonContent({
     ok: true,
     mode,
@@ -554,6 +601,49 @@ function describePolicy(p) {
   if (p === 'confirm') return '需终端确认';
   if (p === 'deny') return '直接拒绝';
   return '⚠️ 放行';
+}
+
+/**
+ * TUI 激活时，把完整的启动初始化信息写进右侧日志面板（顶部标题栏只放精简摘要）。
+ * 非 TUI 场景仍走 printBanner 的整屏横幅，两者信息一致。
+ */
+function tuiStartupLog(pin) {
+  const mode = auth.getMode();
+  const line = (text, level = 'info') => tui.log(text, level);
+  const warn = (text) => tui.log(text, 'warn');
+
+  line(`✅ ailyCode MCP v${config.VERSION} 启动成功（Streamable HTTP）`, 'ok');
+  line(`端点: ${config.server.host}:${config.server.port}/mcp`);
+  line(`工作目录: ${PWD}`);
+  line(`配置文件: ${config.configFile || '（未使用，走默认值 + 环境变量）'}`);
+  line(`工具列表: ${TOOL_NAMES.join(', ')}`);
+  line(`并发上限: 工具 ${config.concurrency.maxConcurrentTools} / bash ${config.concurrency.maxConcurrentBash}`);
+  line(`日志: level=${config.log.level} format=${config.log.format} file=${config.log.file || '-'}`);
+  line(`鉴权模式: ${describeAuthMode(mode)}`);
+  line(`边界审查: 绝对路径 ${describePolicy(config.security.absolutePath)}` +
+       ` / 敏感文件 ${describePolicy(config.security.sensitiveFile)}` +
+       ` / 网络访问 ${describePolicy(config.security.webfetch)}`);
+  if (gate.isInteractive()) {
+    line(`确认方式: 本终端交互（${Math.round(config.security.confirmTimeoutMs / 1000)}s 未响应按拒绝处理）`);
+  } else {
+    warn(`⚠️ 当前无 TTY，无法交互确认；需确认的请求一律` +
+         `${config.security.nonInteractive === 'allow' ? '放行（security.nonInteractive=allow）' : '拒绝'}`);
+  }
+
+  if (mode === 'pin') {
+    line(`鉴权 PIN: ${pin}`, 'ok');
+    line(`身份字段: ${config.auth.userHeader}${config.auth.userQueryParam ? ` （或 ?${config.auth.userQueryParam}=）` : ''}`);
+    line(`认证方式: 调用 auth 工具，传入 {"pin":"<PIN>"}`);
+    line(`aily 接入: 在对话框「连接服务」中添加 http://<host>:${config.server.port}/mcp`);
+    warn(config.auth.multiUser
+      ? `⚠️ 多用户模式：最多 ${config.auth.maxUsers} 个用户同时在线，超出淘汰最久未活跃者`
+      : '⚠️ 单用户模式：新认证会顶替旧用户（配置 auth.multiUser=true 可放开）');
+  } else if (mode === 'header') {
+    line(`身份字段: ${config.auth.userHeader}${config.auth.userQueryParam ? ` （或 ?${config.auth.userQueryParam}=）` : ''}`);
+    warn('⚠️ header 模式信任上游身份，务必确保本服务不直接暴露在公网');
+  } else {
+    warn('⚠️ 鉴权已完全关闭（auth.mode=none），任何请求都可执行本地命令');
+  }
 }
 
 // ── HTTP 服务器 ────────────────────────────────────────────────
@@ -704,6 +794,9 @@ function startServer() {
       mcp: '/mcp',
       authMode: auth.getMode(),
     });
+    if (tui.isActive()) {
+      tui.log(`✅ 服务启动成功：http://${config.server.host}:${config.server.port}/mcp`, 'ok');
+    }
   });
 
   return server;
@@ -720,12 +813,35 @@ function sendJson(res, status, body) {
 // ── 主入口 ─────────────────────────────────────────────────────
 
 function main() {
-  // 配置加载早于 logger，此时才能把累积的告警打出来
-  for (const w of config.warnings) log.warn('config_warning', { message: w });
-  if (config.configFile) log.info('config_loaded', { file: config.configFile });
+  // 有 TTY 时先挂载 TUI（早于任何日志/banner，确保屏幕干净）
+  const tuiActive = tui.start();
+  if (tuiActive) {
+    log.setStderrEnabled(false);   // 工程日志走文件（若有），stderr 交给 TUI 独占
+    for (const w of config.warnings) tui.log(`⚠️ ${w}`, 'warn');
+    if (config.configFile) tui.log(`配置文件: ${config.configFile}`, 'info');
+  } else {
+    // 配置加载早于 logger，此时才能把累积的告警打出来
+    for (const w of config.warnings) log.warn('config_warning', { message: w });
+    if (config.configFile) log.info('config_loaded', { file: config.configFile });
+  }
 
   const pin = auth.initPin();
-  printBanner(pin);
+
+  if (tuiActive) {
+    tui.setBanner({
+      version: config.VERSION,
+      endpoint: `http://${config.server.host}:${config.server.port}/mcp`,
+      pwd: PWD,
+      configFile: config.configFile || null,
+      authMode: auth.getMode(),
+      pin: auth.getMode() === 'pin' ? pin : null,
+      tools: TOOL_NAMES.length,
+      logFile: config.log.file || null,
+    });
+    tuiStartupLog(pin);
+  } else {
+    printBanner(pin);
+  }
 
   log.debug('config_effective', {
     server: config.server,
@@ -742,6 +858,8 @@ function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info('shutdown', { signal: sig });
+    if (tui.isActive()) tui.log('🛑 服务正在关闭…', 'warn');
+    tui.close();
     gate.close();
     server.close(() => {
       log.info('shutdown_complete', {});
@@ -750,6 +868,7 @@ function main() {
     // 兜底：连接迟迟不释放时强制退出
     setTimeout(() => process.exit(0), 5000).unref();
   };
+  tui.onRequestExit(() => shutdown('SIGINT'));
   ['SIGINT', 'SIGTERM'].forEach((sig) => process.on(sig, () => shutdown(sig)));
 
   process.on('unhandledRejection', (reason) => {

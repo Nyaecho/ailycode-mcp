@@ -293,6 +293,46 @@ npm install -g
 服务在 MCP `initialize` 响应里通过 `instructions` 字段注入工作约定（用相对路径、
 拿不准先问、找文件用 glob、多步任务先列清单），让这些成为 agent 的默认习惯而非事后纠正。
 
+## 终端界面（TUI）
+
+有 TTY 环境（前台运行）启动时自动进入双面板 TUI（[blessed](https://github.com/chjj/blessed) 现成组件实现，
+无 TTY 的 systemd / pm2 / nohup 部署自动回落原有 readline 行为，零配置）：
+
+```
+╭── ailyCode MCP v2.5.0 ────────────────────────────────────────────╮
+│ 端点 http://0.0.0.0:9527/mcp · 工作目录 … · 鉴权 pin · PIN …      │
+├──────────── 左：交互 ───────────────┬──────── 右：活动日志 ────────┤
+│ ⚠️ 需要确认 · 绝对路径访问           │ 14:32:05 客户端 ou_xxx 读取… │
+│ 调用方: ou_7f3a91c2 · 14:32:05     │ 14:32:05 → 返回 1000 行      │
+│ 工具: local_file_read               │ …                           │
+│ 参数: path = .env.production       │ ← 自带滚动条 + 滚轮/PgUp/PgDn │
+│ 命中: dotenv                       │                              │
+├─────────────────────────────────────┴──────────────────────────────┤
+│ 回答客户端提问（⚠️ 确认）                                          │
+│ 输入编号选择或自由作答，Enter 提交                                 │
+╰────────────────────────────────────────────────────────────────────╯
+```
+
+- **左面板**：`local_ask_user` 提问与[边界确认](#执行边界审查)共用，串行展示（仅第一个可见，其余排队）；
+  空闲时显示 `user_say` 缓冲状态。确认类选项渲染为**可点击项**——鼠标点选即可
+  `本次允许 / 拒绝 / 始终允许 / 始终拒绝`，无需再输入 y/n/a/d 符号（键盘输入编号仍可用）
+- **右面板**：blessed `log` 组件，人话活动日志流（时间 + 调用方 + 动作 + 关键入参 + 结果），
+  自带滚动条、鼠标滚轮与 PgUp/PgDn 滚动；TUI 激活时工程日志不再写 stderr（避免冲垮界面），仍按 `log.file` 落盘
+- **选中与复制**：为启用滚轮滚动，TUI 开启了终端鼠标追踪（SGR 模式）。此时**按住 Shift 拖拽**
+  即为原生文本选中，**Ctrl+Shift+C**（Windows Terminal / VS Code）/ **Cmd+C**（macOS）复制；
+  松开 Shift 后滚轮照常滚动。底部也常驻一行操作提示
+- **底部输入框常驻**：
+  - 有提问时 → 点击左面板选项，或输入编号/自由文本后回车作答
+  - **`Tab` 切换输入框用途**：提问挂起时也能切到「提示词注入缓冲」，输入内容回车暂存 `user_say`，
+    再按 `Tab` 切回作答（确认挂起期间写动态提示词由此实现）
+  - 空闲时 → 输入内容回车进入 `user_say` 缓冲（`Esc` 清空），下一次 `tools/call` 时注入工具响应：
+    ① 结果 JSON 新增 `user_say` 字段（结构化）；② 追加独立【操作者注入提示词】文本块（保证 agent 可见）。
+    原子消费、一次性，缓冲为空则不插入；注入日志会写明完整内容。server 的 `initialize` 指令也已告知
+    agent 优先遵从 `user_say`——可用于向 agent 动态注入提示词
+  - `Ctrl+C` 走服务优雅关闭流程
+
+> Windows 下建议在 Windows Terminal / VS Code 集成终端运行（旧版 cmd.exe 边框字形可能不全）。
+
 ## HTTP 端点
 
 | 端点 | 说明 |
@@ -318,8 +358,11 @@ ailycode-mcp/
     ├── config.js         ← 三层配置合并 + 校验
     ├── logger.js         ← 结构化分级日志
     ├── auth.js           ← 三模式鉴权 + 多用户
-    ├── terminal.js       ← 终端交互代理（单 readline / 单串行队列）
+    ├── terminal.js       ← 终端交互代理（单 readline / 单串行队列，非 TUI 兜底）
     ├── streamable-http/transport.js  ← MCP Streamable HTTP transport
+    ├── tui/              ← 双面板 TUI（blessed）：左交互 / 右活动日志 / 常驻输入框 + user_say 缓冲
+    │   ├── index.js      ← 入口：TTY 检测、blessed 布局、prompt/log/consumeUserSay 等接口
+    │   └── logfmt.js     ← 工具调用 → 人话描述（纯函数）
     ├── security/
     │   ├── pwd.js        ← PWD 边界（硬墙，跨平台大小写安全）
     │   ├── sensitive.js  ← 敏感文件模式匹配

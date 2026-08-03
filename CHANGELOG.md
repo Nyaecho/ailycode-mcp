@@ -1,4 +1,20 @@
 # Changelog
+## [Unreleased]
+
+### Added — 双面板 TUI
+- **`lib/tui/`（blessed 双面板终端界面）**：有 TTY 前台启动自动进入，无 TTY 自动回落原 readline 行为。
+  - 左面板：`local_ask_user` 提问与边界确认共用，串行展示（仅第一个可见，其余排队）
+  - 右面板：blessed `log` 组件人话活动日志流（时间 + 调用方 + 动作 + 关键入参 + 结果），
+    自带滚动条 / 滚轮 / PgUp·PgDn；TUI 激活时工程日志不再写 stderr（防冲垮界面），仍按 `log.file` 落盘
+  - 底部 `textbox` 常驻输入：有提问时作答（编号选选项 / 自由文本）；空闲时输入内容进入 `user_say` 缓冲，
+    下一次 `tools/call` 时作为 `user_say` 字段注入工具响应（原子消费、一次性、空则不插入）
+  - `Ctrl+C` 走服务优雅关闭流程
+- `consent.js` / `question.js` 改为向 TUI 传结构化字段；`registry.js` / `server.js` 插桩「动作 + 结果」
+  两条人话记录与认证 / 服务生命周期事件
+
+### Changed
+- 依赖：移除 `ink` / `react`，新增 `blessed`（CJS 现成 TUI 组件，无构建步骤）
+
 ## [2.6.1] - 2026-07-29
 
 修复[issue#2](https://github.com/Nyaecho/ailycode-mcp/issues/2)
