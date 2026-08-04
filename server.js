@@ -353,13 +353,13 @@ async function handleMcpMethod(method, params, identity, reqLog) {
       const toolArgs = params.arguments || {};
 
       if (toolName === 'auth') {
-        return injectUserSay(handleAuthTool(toolArgs, userId, reqLog));
+        return handleAuthTool(toolArgs, userId, reqLog);
       }
 
       if (!auth.isAuthenticated(userId)) {
         reqLog.warn('tool_blocked', { tool: toolName, userId, reason: 'not_authenticated' });
         tui.log(`⛔ 未认证调用被拒绝（${userId || '无身份'}）`, 'warn');
-        return injectUserSay(authRequiredResult(userId));
+        return authRequiredResult(userId);
       }
 
       if (!isValidToolName(toolName)) {

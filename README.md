@@ -129,7 +129,7 @@ npm install -g
 | `security.webfetch` | `confirm`（默认）/ `allow` / `deny` | `local_webfetch` 访问网络时的处置 |
 | `security.nonInteractive` | `deny`（默认）/ `allow` | 无 TTY 时的兜底 |
 | `security.confirmTimeoutMs` | 默认 60000 | 无人应答按拒绝处理 |
-| `security.questionTimeoutMs` | 默认 120000 | `local_ask_user` 等待作答时长 |
+| `security.questionTimeoutMs` | 默认 120000 / `null` | `local_ask_user` 等待作答时长；`null`=无限等待，新提问到达会抢占 |
 | `security.searchSkipSensitive` | 默认 `true` | 搜索跳过敏感文件 |
 
 网络访问按 **origin**（协议+主机+端口）确认与记忆：同站换路径不重复打扰，
@@ -198,7 +198,7 @@ npm install -g
 | `AILYCODE_MAX_CONCURRENT_TOOLS` / `AILYCODE_MAX_CONCURRENT_BASH` / `AILYCODE_QUEUE_TIMEOUT_MS` | `concurrency.*` |
 | `AILYCODE_ERROR_MODE` | `compatibility.errorMode` |
 | `AILYCODE_ABSOLUTE_PATH` / `AILYCODE_SENSITIVE_FILE` / `AILYCODE_WEBFETCH` | `security.absolutePath` / `sensitiveFile` / `webfetch` |
-| `AILYCODE_NON_INTERACTIVE` / `AILYCODE_CONFIRM_TIMEOUT_MS` / `AILYCODE_QUESTION_TIMEOUT_MS` | `security.*` 对应项 |
+| `AILYCODE_NON_INTERACTIVE` / `AILYCODE_CONFIRM_TIMEOUT_MS` / `AILYCODE_QUESTION_TIMEOUT_MS` | `security.*` 对应项；`AILYCODE_QUESTION_TIMEOUT_MS` 可设为 `null` 表示无限等待 |
 | `AILYCODE_SEARCH_SKIP_SENSITIVE` | `security.searchSkipSensitive` |
 | `AILYCODE_PWD` | `tools.pwd`（安全边界目录） |
 | `AILYCODE_BASH_TIMEOUT_MS` / `AILYCODE_SEARCH_TIMEOUT_MS` | `tools.*` |
@@ -224,7 +224,7 @@ npm install -g
 | `local_webfetch` | `url`, `format?`, `timeout?` | 从本机抓取网页/接口，可转 text / markdown |
 | `local_todo_write` | `todos` | 写入会话任务清单 |
 | `local_todo_read` | — | 读回会话任务清单 |
-| `local_ask_user` | `question`, `options?`, `context?`, `timeout?` | 在终端向操作者提问 |
+| `local_ask_user` | `question`, `options?`, `context?` | 在终端向操作者提问 |
 
 所有路径参数均受 `tools.pwd` 边界约束，越界直接报错；`realpath` 二次校验防 symlink 逃逸。
 路径应使用相对写法，绝对路径与敏感文件会触发[终端确认](#执行边界审查)。
@@ -288,6 +288,10 @@ npm install -g
 抛错会让 agent 误判为工具故障，返回结构化结果才能引导它退回到在对话里问用户。
 
 提问与[边界确认](#执行边界审查)共用同一条终端队列，两者不会互相穿插。
+
+等待时长由服务端 `security.questionTimeoutMs` 决定（agent 传入的 `timeout` 不再生效）。
+设为 `null` 时无限等待——此时若又有新的提问/确认到达，会**抢占**当前未作答的提问，
+被抢占方返回 `{ answered:false, reason:'preempted' }`，可在稍后重新发起。
 提问不占用并发槽位：它可能等待数分钟却不消耗机器资源。
 
 服务在 MCP `initialize` 响应里通过 `instructions` 字段注入工作约定（用相对路径、
@@ -317,7 +321,9 @@ npm install -g
   空闲时显示 `user_say` 缓冲状态。确认类选项渲染为**可点击项**——鼠标点选即可
   `本次允许 / 拒绝 / 始终允许 / 始终拒绝`，无需再输入 y/n/a/d 符号（键盘输入编号仍可用）
 - **右面板**：blessed `log` 组件，人话活动日志流（时间 + 调用方 + 动作 + 关键入参 + 结果），
-  自带滚动条、鼠标滚轮与 PgUp/PgDn 滚动；TUI 激活时工程日志不再写 stderr（避免冲垮界面），仍按 `log.file` 落盘
+  自带滚动条、鼠标滚轮与 PgUp/PgDn 滚动；TUI 激活时工程日志不再写 stderr（避免冲垮界面），仍按 `log.file` 落盘。
+  **活动日志同步落盘**：右面板的每一条（`📥 暂存` / `📤 注入` / 工具调用 / 确认决策等）都会以 `tui_activity` 事件
+  写入工程日志文件（`msg` 字段 + 可选结构化字段），事后可在 `logs/ailycode.log` 里 `grep tui_activity` 全量追溯
 - **选中与复制**：为启用滚轮滚动，TUI 开启了终端鼠标追踪（SGR 模式）。此时**按住 Shift 拖拽**
   即为原生文本选中，**Ctrl+Shift+C**（Windows Terminal / VS Code）/ **Cmd+C**（macOS）复制；
   松开 Shift 后滚轮照常滚动。底部也常驻一行操作提示

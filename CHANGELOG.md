@@ -1,6 +1,11 @@
 # Changelog
 ## [Unreleased]
 
+### Added — TUI 活动日志落盘
+- **`tui.log` 双写**：右面板每一条活动日志（`📥 暂存` / `📤 注入 user_say` / 工具调用 / 确认决策等）
+  现同步以 `tui_activity` 事件写入工程日志文件（`logs/ailycode.log`），事后可全量追溯；
+  `log(text, level, fields?)` 新增可选结构化字段参数，便于插桩时携带上下文（如 `{value, noteMode}`）
+
 ### Added — 双面板 TUI
 - **`lib/tui/`（blessed 双面板终端界面）**：有 TTY 前台启动自动进入，无 TTY 自动回落原 readline 行为。
   - 左面板：`local_ask_user` 提问与边界确认共用，串行展示（仅第一个可见，其余排队）
@@ -14,6 +19,20 @@
 
 ### Changed
 - 依赖：移除 `ink` / `react`，新增 `blessed`（CJS 现成 TUI 组件，无构建步骤）
+
+### Fixed — user_say 注入失效（静默丢数据 + 消费范围 + 面板残留）
+**根因**：`stageNote`（`lib/tui/index.js`）用 `userSay = v || null` 接收空回车——空串被折叠成 `null`，
+且 `if (userSay)` 把关日志的 `📥` 吞掉。操作者在注入缓冲模式按一次空回车，就会**不留任何日志地清空**
+已暂存提示词，导致下一次 `tools/call` 时 `injectUserSay` 的 `consumeUserSay()` 返回空、整体早退，
+客户端永远收不到 `user_say`（日志里只见 `📥` 暂存、不见 `📤 注入`）。
+- **空回车改为 no-op**：`stageNote` 对空输入直接 `return`，不清空缓冲，不再静默丢失；
+  清空路径收敛到唯一的 Esc（`handleEscape`，仍有 `已清空` 日志）。修复后 `📥`/`📤`/`已清空`
+  三条日志构成完整审计链，盲区消除
+- **收紧注入消费范围**：`auth` 工具与未认证拒绝路径（`server.js` 的 `tools/call` 分支）原本也走
+  `injectUserSay`，会顺带抽空 `user_say` 缓冲；现在只有真实工具的执行结果（成功 / 错误）
+  才消费缓冲，auth 类响应不再耗尽它
+- **消费后刷新左面板**：`consumeUserSay` 清空缓冲后补调 `renderLeft()` + `render()`，
+  左面板不再残留「📥 已暂存待注入提示词」的过期状态
 
 ## [2.6.1] - 2026-07-29
 
