@@ -33,7 +33,7 @@ node server.js          # 控制台输出 PIN 与工具列表
 需要在对话中明确让agent使用ailycode-mcp，经过验证，只需要在每个任务的提示词头部加入
 > 通过ailycode-mcp来阅读项目文件，目前项目[写项目情况]，但是发现一个小错误，[写需要agent修复的内容或者执行的任务要求]，你需要根据ailycode-mcp查看部署在用户机器上的源码情况，[描述具体内容]。服务绝对是可用的，你不能够通过查看自己已有的文件去判断，必须通过工具拿到实时源码
 
-![ailycode-mcp测试图片](.docs\ailycode-mcp测试图片.png)
+![ailycode-mcp测试图片](.docs/ailycode-mcp测试图片.png)
 
 
 ## 全局安装
